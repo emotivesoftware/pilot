@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -446,3 +447,69 @@ def test_build_cache_key_ignores_environment_that_does_not_affect_builds(source,
         monkeypatch.setenv(name, "changed")
         assert artifacts.get_key() != key
         monkeypatch.delenv(name)
+
+
+@pytest.fixture
+def git_folder(tmp_path):
+    source = tmp_path / "source"
+    (source / ".git").mkdir(parents=True)
+    (source / ".git/HEAD").write_text("ref: refs/heads/develop")
+    return source
+
+
+def copy_with_extra_source(monkeypatch, extra: Path) -> None:
+    """Make cp also copy `extra`, so a missing one fails as a file deleted mid-copy does."""
+    from pilot.core.bench import artifacts
+
+    real_run_command = artifacts.run_command
+
+    def run_command(argv, **kwargs):
+        return real_run_command([*argv[:-1], str(extra), argv[-1]], **kwargs)
+
+    monkeypatch.setattr(artifacts, "run_command", run_command)
+
+
+def test_directory_copy_skips_files_deleted_during_the_copy(git_folder, tmp_path, monkeypatch, caplog):
+    from pilot.core.bench.artifacts import BenchArtifacts
+
+    vanished = git_folder / ".git/t3-checkpoint-index-04c601f4"
+    copy_with_extra_source(monkeypatch, vanished)
+    BenchArtifacts.copy_directory(git_folder, tmp_path / "destination")
+    assert (tmp_path / "destination/.git/HEAD").read_text() == "ref: refs/heads/develop"
+    assert str(vanished) in caplog.text
+
+
+def test_directory_copy_fails_on_a_missing_file_outside_the_source(git_folder, tmp_path, monkeypatch):
+    from pilot.core.bench.artifacts import BenchArtifacts
+    from pilot.exceptions import CommandError
+
+    copy_with_extra_source(monkeypatch, tmp_path / "elsewhere")
+    with pytest.raises(CommandError, match="No such file or directory"):
+        BenchArtifacts.copy_directory(git_folder, tmp_path / "destination")
+
+
+def test_directory_copy_fails_on_an_unreadable_file(git_folder, tmp_path):
+    import os
+
+    from pilot.core.bench.artifacts import BenchArtifacts
+    from pilot.exceptions import CommandError
+
+    if os.geteuid() == 0:
+        pytest.skip("root reads every file")
+    (git_folder / ".git/index").write_text("index")
+    (git_folder / ".git/index").chmod(0)
+    with pytest.raises(CommandError, match="Permission denied"):
+        BenchArtifacts.copy_directory(git_folder, tmp_path / "destination")
+
+
+def test_vanished_paths_are_empty_when_any_other_error_occurred(git_folder):
+    from pilot.core.bench.artifacts import BenchArtifacts
+
+    gone = git_folder / ".git/t3-checkpoint-index-1"
+    failure = f"Command 'cp' failed with exit code 1.\ncp: cannot stat '{gone}': No such file or directory"
+    assert BenchArtifacts.get_vanished_paths(git_folder, failure) == [str(gone)]
+    disk_full = f"cp: error writing '{git_folder}/copy': No space left on device"
+    assert BenchArtifacts.get_vanished_paths(git_folder, f"{failure}\n{disk_full}") == []
+    still_there = failure.replace(str(gone), str(git_folder / ".git/HEAD"))
+    assert BenchArtifacts.get_vanished_paths(git_folder, still_there) == []
+    assert BenchArtifacts.get_vanished_paths(git_folder, "Command 'cp' failed with exit code 1.") == []

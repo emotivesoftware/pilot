@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -9,6 +10,11 @@ from pathlib import Path
 from pilot.exceptions import BenchError, CommandError
 from pilot.internal.atomic_file import exclusive_file_lock
 from pilot.internal.command import run_command
+
+# GNU cp's report of a source entry that was listed, then deleted before it was read.
+VANISHED_FILE = re.compile(
+    r"cp: cannot (?:stat|open|access) '(?P<path>.+)'(?: for reading)?: No such file or directory"
+)
 
 
 class BenchArtifacts:
@@ -38,7 +44,28 @@ class BenchArtifacts:
                 return
             except CommandError:
                 pass  # clonefile is unavailable across volumes or on non-APFS storage.
-        run_command([*argv, str(source) + "/.", str(destination)])
+        try:
+            run_command([*argv, str(source) + "/.", str(destination)], env={**os.environ, "LC_ALL": "C"})
+        except CommandError as error:
+            vanished = BenchArtifacts.get_vanished_paths(source, error.message)
+            if not vanished:
+                raise
+            logging.warning(
+                "Skipped %d file(s) deleted during the copy: %s", len(vanished), ", ".join(vanished)
+            )
+
+    @staticmethod
+    def get_vanished_paths(source: Path, failure: str) -> list[str]:
+        """Source paths cp skipped because they were deleted mid-copy; empty if anything else failed."""
+        details = [line for line in failure.splitlines()[1:] if line]
+        matches = [VANISHED_FILE.fullmatch(line) for line in details]
+        paths = [os.path.normpath(match["path"]) for match in matches if match]
+        if not details or len(paths) != len(details):
+            return []
+        root = source.resolve()
+        if any(os.path.lexists(path) or not Path(path).resolve().is_relative_to(root) for path in paths):
+            return []
+        return paths
 
     @staticmethod
     def prune(root: Path, keep: int, marker: str) -> None:
