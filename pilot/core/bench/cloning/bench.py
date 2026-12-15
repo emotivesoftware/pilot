@@ -84,7 +84,10 @@ class BenchClone:
             dependencies = executor.submit(self.copy_dependencies, destination) if rebuild else None
             try:
                 environment.create_venv()
-                environment.install_apps(destination.apps())
+                if rebuild or not self.source.python.exists():
+                    environment.install_apps(destination.apps())
+                else:
+                    environment.install_apps_like(self.source, destination.apps())
             except BaseException as error:
                 if dependencies is not None:
                     try:

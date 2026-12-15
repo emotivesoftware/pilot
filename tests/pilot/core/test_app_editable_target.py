@@ -178,3 +178,36 @@ def test_batch_install_drops_only_the_dev_extra_that_does_not_resolve(tmp_path: 
         [str(broken.path)],
         [working.editable_target],
     ]
+
+
+def test_install_like_another_bench_pins_its_versions_in_one_install(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from pilot.managers.environment import PythonEnvManager
+
+    bench = make_bench(tmp_path)
+    bench.config.production.enabled = False
+    apps = [_make_app(bench, "frappe", _WITH_DEV_EXTRA), _make_app(bench, "myapp", _WITHOUT_DEV_EXTRA)]
+    source = SimpleNamespace(python=tmp_path / "source" / "bin" / "python")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if "freeze" in argv:
+            return SimpleNamespace(stdout=b"openai==3.1.0\n")
+        for option in ("--override", "--requirement"):
+            assert Path(argv[argv.index(option) + 1]).read_text() == "openai==3.1.0\n"
+        return None
+
+    with (
+        patch("pilot.managers.environment.ensure_uv", return_value="uv"),
+        patch("pilot.managers.environment.run_command", side_effect=run),
+    ):
+        PythonEnvManager(bench).install_apps_like(source, apps)
+
+    freeze, install = calls
+    assert freeze[-2:] == [str(source.python), "--exclude-editable"]
+    assert [install[index + 1] for index, value in enumerate(install) if value == "-e"] == [
+        app.editable_target for app in apps
+    ]

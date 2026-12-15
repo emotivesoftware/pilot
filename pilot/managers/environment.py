@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -207,13 +208,28 @@ class PythonEnvManager:
             for app in apps:
                 self.install_app(app)
 
-    def _install_editable(self, *targets: str) -> None:
+    def install_apps_like(self, source: "Bench", apps: list["App"]) -> None:
+        """Install editable apps with the exact package versions of another bench's environment.
+
+        The overrides settle version conflicts between apps, so one install serves them all. An
+        override drops a package's extras; the same list as requirements brings those packages back.
+        """
+        freeze = [ensure_uv(), "pip", "freeze", "--python", str(source.python), "--exclude-editable"]
+        with tempfile.NamedTemporaryFile(suffix=".txt") as versions:
+            versions.write(run_command(freeze).stdout)
+            versions.flush()
+            self._install_editable(
+                *(app.editable_target for app in apps),
+                options=("--override", versions.name, "--requirement", versions.name),
+            )
+
+    def _install_editable(self, *targets: str, options: tuple[str, ...] = ()) -> None:
         """Install packages in editable mode."""
         uv = ensure_uv()
         python = str(self.bench.env_path / "bin" / "python")
         arguments = [argument for target in targets for argument in ("-e", target)]
         run_command(
-            [uv, "pip", "install", "--python", python, *arguments],
+            [uv, "pip", "install", "--python", python, *options, *arguments],
             stream_output=True,
             env=self._build_env(),
         )

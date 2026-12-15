@@ -520,3 +520,23 @@ def test_branch_discovery_and_fetch_use_source_credentials(source, monkeypatch):
     assert sum("ls-remote" in argv for argv in authenticated) == 2
     assert sum("fetch" in argv for argv in authenticated) == 1
     assert "test-private-token" not in (destination.apps_path / "frappe/.git/config").read_text()
+
+
+@pytest.mark.parametrize("branch", ["current", "default"])
+def test_only_a_clone_of_the_current_code_takes_the_source_package_versions(source, monkeypatch, branch):
+    from pilot.managers.environment import PythonEnvManager
+
+    installs = []
+    monkeypatch.setattr(
+        PythonEnvManager,
+        "install_apps",
+        lambda self, apps: installs.append(("resolved", self.bench.config.name)),
+    )
+    monkeypatch.setattr(
+        PythonEnvManager,
+        "install_apps_like",
+        lambda self, bench, apps: installs.append((bench.config.name, self.bench.config.name)),
+    )
+    PythonEnvManager(source).create_venv()
+    source.clone("exact", lambda message: None, branch=branch)
+    assert installs == [("dev" if branch == "current" else "resolved", "exact")]
